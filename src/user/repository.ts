@@ -13,8 +13,30 @@ export type UserWithAuth = User & {
   lockedUntil: Date | null;
 };
 
+export type CreateRefreshTokenInput = {
+  userId: string;
+  familyId: string;
+  tokenHash: string;
+  expiresAt: Date;
+};
+
+export type RefreshToken = CreateRefreshTokenInput & {
+  id: string;
+  revokedAt: Date | null;
+  createdAt: Date;
+};
+
+export type RotateRefreshTokenResult =
+  | { kind: "rotated"; token: RefreshToken }
+  | { kind: "invalid" }
+  | { kind: "expired" }
+  | { kind: "reused" };
+
 const PUBLIC_COLUMNS = `id, email, created_at AS "createdAt"`;
+
 const AUTH_COLUMNS = `${PUBLIC_COLUMNS}, password_hash AS "passwordHash", failed_login_attempts AS "failedLoginAttempts", locked_until AS "lockedUntil"`;
+
+const REFRESH_COLUMNS = `id, user_id AS "userId", family_id AS "familyId", token_hash AS "tokenHash", expires_at AS "expiresAt", revoked_at AS "revokedAt", created_at AS "createdAt"`;
 
 export async function create(input: HashedSignUpInput): Promise<User> {
   const { rows } = await pool.query<User>(
@@ -114,6 +136,127 @@ export async function isTokenRevoked(tokenId: string): Promise<boolean> {
 export async function pruneExpiredRevokedTokens(): Promise<number> {
   const { rowCount } = await pool.query(
     `DELETE FROM revoked_tokens WHERE expires_at < now()`,
+  );
+
+  return rowCount ?? 0;
+}
+
+export async function createRefreshToken({
+  userId,
+  familyId,
+  tokenHash,
+  expiresAt,
+}: CreateRefreshTokenInput): Promise<RefreshToken> {
+  const { rows } = await pool.query<RefreshToken>(
+    `INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at)
+     VALUES ($1, $2, $3, $4)
+     RETURNING ${REFRESH_COLUMNS}`,
+    [userId, familyId, tokenHash, expiresAt],
+  );
+
+  const token = rows[0];
+  if (!token) {
+    throw new Error("Failed to create refresh token: no row returned");
+  }
+
+  return token;
+}
+
+export async function rotateRefreshToken(
+  oldTokenHash: string,
+  newTokenHash: string,
+  newExpiresAt: Date,
+): Promise<RotateRefreshTokenResult> {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const { rows } = await client.query<RefreshToken>(
+      `SELECT ${REFRESH_COLUMNS} FROM refresh_tokens
+       WHERE token_hash = $1
+       FOR UPDATE`,
+      [oldTokenHash],
+    );
+
+    const existing = rows[0];
+    if (!existing) {
+      await client.query("ROLLBACK");
+      return { kind: "invalid" };
+    }
+
+    if (existing.revokedAt !== null) {
+      await client.query(
+        `UPDATE refresh_tokens
+         SET revoked_at = now()
+         WHERE family_id = $1 AND revoked_at IS NULL`,
+        [existing.familyId],
+      );
+      await client.query("COMMIT");
+      return { kind: "reused" };
+    }
+
+    if (existing.expiresAt <= new Date()) {
+      await client.query("ROLLBACK");
+      return { kind: "expired" };
+    }
+
+    await client.query(
+      `UPDATE refresh_tokens
+       SET revoked_at = now()
+       WHERE id = $1`,
+      [existing.id],
+    );
+
+    const inserted = await client.query<RefreshToken>(
+      `INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at)
+       VALUES ($1, $2, $3, $4)
+       RETURNING ${REFRESH_COLUMNS}`,
+      [existing.userId, existing.familyId, newTokenHash, newExpiresAt],
+    );
+
+    const newToken = inserted.rows[0];
+    if (!newToken) {
+      throw new Error("Failed to rotate refresh token: no row returned");
+    }
+
+    await client.query("COMMIT");
+    return { kind: "rotated", token: newToken };
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function revokeRefreshToken(tokenHash: string): Promise<boolean> {
+  const { rowCount } = await pool.query(
+    `UPDATE refresh_tokens
+     SET revoked_at = now()
+     WHERE token_hash = $1 AND revoked_at IS NULL`,
+    [tokenHash],
+  );
+
+  return (rowCount ?? 0) > 0;
+}
+
+export async function revokeAllUserRefreshTokens(
+  userId: string,
+): Promise<number> {
+  const { rowCount } = await pool.query(
+    `UPDATE refresh_tokens
+     SET revoked_at = now()
+     WHERE user_id = $1 AND revoked_at IS NULL`,
+    [userId],
+  );
+
+  return rowCount ?? 0;
+}
+
+export async function pruneExpiredRefreshTokens(): Promise<number> {
+  const { rowCount } = await pool.query(
+    `DELETE FROM refresh_tokens WHERE expires_at < now()`,
   );
 
   return rowCount ?? 0;

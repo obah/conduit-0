@@ -15,6 +15,20 @@ export const hashedSignUpSchema = {
   }),
 };
 
+export const refreshTokenSchema = {
+  body: z.strictObject({
+    refreshToken: z.string().min(1),
+  }),
+};
+
+export const logoutSchema = {
+  body: z
+    .strictObject({
+      refreshToken: z.string().min(1).optional(),
+    })
+    .optional(),
+};
+
 export const listUsers = {
   query: pagination,
 };

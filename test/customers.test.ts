@@ -8,10 +8,10 @@ let token: string;
 
 beforeEach(async () => {
   await pool.query(
-    "TRUNCATE revoked_tokens, accounts, customers, users RESTART IDENTITY CASCADE",
+    "TRUNCATE refresh_tokens, revoked_tokens, accounts, customers, users RESTART IDENTITY CASCADE",
   );
   const res = await request(app)
-    .post("/api/user/signup")
+    .post("/api/auth/signup")
     .send({ email: "owner@example.com", password: "password123" })
     .expect(201);
   token = res.body.accessToken;

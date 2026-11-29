@@ -9,7 +9,9 @@ export const redactPaths = [
   "*.password",
   "token",
   "*.token",
+  "accessToken",
   "*.accessToken",
+  "refreshToken",
   "*.refreshToken",
 ];
 

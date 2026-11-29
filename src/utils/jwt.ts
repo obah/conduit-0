@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { errors, jwtVerify, SignJWT } from "jose";
 import { config } from "./config";
 
@@ -7,10 +7,17 @@ const JWT_ISSUER = "conduit-0";
 const JWT_AUDIENCE = "conduit-api";
 
 export const ACCESS_TOKEN_TTL_SECONDS = 900;
+export const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 export type AccessTokenClaims = {
   userId: string;
   tokenId: string;
+  expiresAt: Date;
+};
+
+export type GeneratedRefreshToken = {
+  rawToken: string;
+  tokenHash: string;
   expiresAt: Date;
 };
 
@@ -54,5 +61,20 @@ export async function verifyAccessToken(
     userId: String(payload.sub),
     tokenId: String(payload.jti),
     expiresAt: new Date(Number(payload.exp) * 1000),
+  };
+}
+
+export function hashRefreshToken(rawToken: string): string {
+  return createHmac("sha256", config.REFRESH_TOKEN_SECRET)
+    .update(rawToken)
+    .digest("hex");
+}
+
+export function generateRefreshToken(): GeneratedRefreshToken {
+  const rawToken = randomBytes(32).toString("base64url");
+  return {
+    rawToken,
+    tokenHash: hashRefreshToken(rawToken),
+    expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
   };
 }

@@ -4,16 +4,24 @@ import { validate } from "../middleware/validate";
 import * as handlers from "./handlers";
 import * as schemas from "./schema";
 
-export const userRouter = Router();
+export const authRouter = Router();
 
-userRouter.post(
+authRouter.post(
   "/signup",
   validate(schemas.rawSignUpSchema),
   handlers.signUp,
 );
-userRouter.post("/login", validate(schemas.rawSignUpSchema), handlers.login);
+authRouter.post("/login", validate(schemas.rawSignUpSchema), handlers.login);
+authRouter.post(
+  "/refresh",
+  validate(schemas.refreshTokenSchema),
+  handlers.refreshToken,
+);
 
-userRouter.use(authenticateToken);
+authRouter.use(authenticateToken);
 
-userRouter.post("/logout", handlers.logout);
+authRouter.post("/logout", validate(schemas.logoutSchema), handlers.logout);
+
+export const userRouter = Router();
+
 userRouter.get("/", validate(schemas.listUsers), handlers.listUsers);

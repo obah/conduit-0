@@ -1,4 +1,5 @@
-import { Request, Response } from "express";
+import { randomUUID } from "node:crypto";
+import { Response } from "express";
 import { ValidatedRequest } from "../middleware/validate";
 import * as schemas from "./schema";
 import * as users from "./repository";
@@ -8,7 +9,12 @@ import {
   verifyPassword,
 } from "../utils/password";
 import { TooManyRequestsError, UnauthorizedError } from "../utils/error";
-import { ACCESS_TOKEN_TTL_SECONDS, signAccessToken } from "../utils/jwt";
+import {
+  ACCESS_TOKEN_TTL_SECONDS,
+  generateRefreshToken,
+  hashRefreshToken,
+  signAccessToken,
+} from "../utils/jwt";
 
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_MINUTES = 15;
@@ -24,9 +30,18 @@ export async function signUp(
 
   const user = await users.create(hashedPayload);
   const accessToken = await signAccessToken(user.id);
+  const refresh = generateRefreshToken();
+
+  await users.createRefreshToken({
+    userId: user.id,
+    familyId: randomUUID(),
+    tokenHash: refresh.tokenHash,
+    expiresAt: refresh.expiresAt,
+  });
 
   res.status(201).json({
     accessToken,
+    refreshToken: refresh.rawToken,
     tokenType: "Bearer",
     expiresIn: ACCESS_TOKEN_TTL_SECONDS,
     user,
@@ -64,21 +79,65 @@ export async function login(
   await users.resetFailedLogins(user.id);
 
   const accessToken = await signAccessToken(user.id);
+  const refresh = generateRefreshToken();
+
+  await users.createRefreshToken({
+    userId: user.id,
+    familyId: randomUUID(),
+    tokenHash: refresh.tokenHash,
+    expiresAt: refresh.expiresAt,
+  });
 
   res.status(200).json({
     accessToken,
+    refreshToken: refresh.rawToken,
     tokenType: "Bearer",
     expiresIn: ACCESS_TOKEN_TTL_SECONDS,
     user: { id: user.id, email: user.email, createdAt: user.createdAt },
   });
 }
 
-export async function logout(req: Request, res: Response) {
+export async function refreshToken(
+  req: ValidatedRequest<typeof schemas.refreshTokenSchema>,
+  res: Response,
+) {
+  const oldTokenHash = hashRefreshToken(req.body.refreshToken);
+  const nextRefresh = generateRefreshToken();
+
+  const result = await users.rotateRefreshToken(
+    oldTokenHash,
+    nextRefresh.tokenHash,
+    nextRefresh.expiresAt,
+  );
+
+  if (result.kind !== "rotated") {
+    throw new UnauthorizedError("Invalid or expired refresh token");
+  }
+
+  const accessToken = await signAccessToken(result.token.userId);
+
+  res.status(200).json({
+    accessToken,
+    refreshToken: nextRefresh.rawToken,
+    tokenType: "Bearer",
+    expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+  });
+}
+
+export async function logout(
+  req: ValidatedRequest<typeof schemas.logoutSchema>,
+  res: Response,
+) {
   if (!req.auth) {
     throw new UnauthorizedError("Missing bearer token");
   }
 
   await users.revokeToken(req.auth.tokenId, req.auth.expiresAt);
+
+  if (req.body?.refreshToken) {
+    await users.revokeRefreshToken(hashRefreshToken(req.body.refreshToken));
+  }
+
   res.status(204).send();
 }
 

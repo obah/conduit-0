@@ -2,9 +2,12 @@ import { config } from "./utils/config";
 import { createApp } from "./app";
 import { pool } from "./utils/db";
 import { logger } from "./utils/logger";
-import { pruneExpiredRevokedTokens } from "./user/repository";
+import {
+  pruneExpiredRefreshTokens,
+  pruneExpiredRevokedTokens,
+} from "./user/repository";
 
-const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 
 const server = createApp().listen(config.PORT, (err) => {
   if (err) {
@@ -17,12 +20,18 @@ const server = createApp().listen(config.PORT, (err) => {
 
 const pruneTimer = setInterval(async () => {
   try {
-    const deleted = await pruneExpiredRevokedTokens();
-    if (deleted > 0) {
-      logger.info({ deleted }, "Pruned expired revoked tokens");
+    const [revokedDeleted, refreshDeleted] = await Promise.all([
+      pruneExpiredRevokedTokens(),
+      pruneExpiredRefreshTokens(),
+    ]);
+    if (revokedDeleted > 0 || refreshDeleted > 0) {
+      logger.info(
+        { revokedDeleted, refreshDeleted },
+        "Pruned expired auth tokens",
+      );
     }
   } catch (err) {
-    logger.error({ err }, "Failed to prune expired revoked tokens");
+    logger.error({ err }, "Failed to prune expired auth tokens");
   }
 }, PRUNE_INTERVAL_MS);
 pruneTimer.unref();
