@@ -10,6 +10,7 @@ const schema = z.object({
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
     .default("info"),
+  CORS_ORIGINS: z.string().default(""),
 });
 
 const parsed = schema.safeParse(process.env);

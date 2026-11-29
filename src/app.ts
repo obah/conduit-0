@@ -8,11 +8,13 @@ import { notFound } from "./middleware/not-found";
 import { accountsRouter } from "./account/route";
 import { authRouter, userRouter } from "./user/routes";
 import { authenticateToken } from "./middleware/require-auth";
+import helmet from "helmet";
 
 export function createApp() {
   const app = express();
 
   app.use(httpLogger);
+  app.use(helmet());
   app.use(express.json({ limit: config.BODY_LIMIT }));
 
   app.use("/api/health", healthRouter);
