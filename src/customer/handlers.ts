@@ -25,7 +25,7 @@ export async function createCustomer(
   req: ValidatedRequest<typeof schemas.createCustomerSchema>,
   res: Response,
 ) {
-  const customer = await customers.create(req.body);
+  const customer = await customers.create(req.body, req.auth?.userId);
   res.status(201).json(customer);
 }
 

@@ -9,6 +9,7 @@ import { accountsRouter } from "./account/route";
 import { authRouter, userRouter } from "./user/routes";
 import { authenticateToken } from "./middleware/require-auth";
 import helmet from "helmet";
+import { transferRouter } from "./transfer/route";
 
 export function createApp() {
   const app = express();
@@ -25,6 +26,7 @@ export function createApp() {
   app.use("/api/users", userRouter);
   app.use("/api/customers", customersRouter);
   app.use("/api/accounts", accountsRouter);
+  app.use("/api/transfers", transferRouter);
 
   app.use(notFound);
   app.use(errorHandler);

@@ -21,12 +21,15 @@ type DeleteCustomerResult =
 
 const COLUMNS = `id, name, email, created_at AS "createdAt", updated_at AS "updatedAt", deleted_at AS "deletedAt"`;
 
-export async function create(input: CreateCustomerInput): Promise<Customer> {
+export async function create(
+  input: CreateCustomerInput,
+  ownerUserId?: string,
+): Promise<Customer> {
   const { rows } = await pool.query<Customer>(
-    `INSERT INTO customers (name, email)
-         VALUES ($1, $2)
+    `INSERT INTO customers (name, email, owner_user_id)
+         VALUES ($1, $2, $3)
          RETURNING ${COLUMNS}`,
-    [input.name, input.email],
+    [input.name, input.email, ownerUserId ?? null],
   );
 
   const customer = rows[0];

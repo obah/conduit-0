@@ -1,4 +1,6 @@
-import { pool } from "../utils/db";
+import type { PoolClient } from "pg";
+import { pool, withTransaction } from "../utils/db";
+import { createLedgerAccount } from "../ledger/repository";
 import {
   CreateAccountInput,
   ListAccountQuery,
@@ -10,10 +12,20 @@ type Status = "active" | "frozen" | "closed";
 type Account = {
   id: string;
   customerId: string;
+  ledgerAccountId: string | null;
   currency: string;
   status: Status;
   createdAt: Date;
   updatedAt: Date;
+};
+
+export type TransferAccount = {
+  id: string;
+  customerId: string;
+  ledgerAccountId: string | null;
+  currency: string;
+  status: Status;
+  ownerUserId: string | null;
 };
 
 type CloseResult =
@@ -21,31 +33,55 @@ type CloseResult =
   | { kind: "not_found" }
   | { kind: "already_closed" };
 
-const COLUMNS = `id, customer_id AS "customerId", currency, status, created_at AS "createdAt", updated_at AS "updatedAt"`;
+const COLUMNS = `id, customer_id AS "customerId", ledger_account_id AS "ledgerAccountId", currency, status, created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 export async function create(
-  id: string,
+  customerId: string,
   input: CreateAccountInput,
 ): Promise<Account> {
-  const { rows } = await pool.query<Account>(
-    `INSERT INTO accounts (customer_id, currency)
-        VALUES ($1, $2)
-        RETURNING ${COLUMNS}`,
-    [id, input.currency],
+  return withTransaction(async (client) => {
+    const ledgerAccountId = await createLedgerAccount(client, input.currency);
+
+    const { rows } = await client.query<Account>(
+      `INSERT INTO accounts (customer_id, currency, ledger_account_id)
+       VALUES ($1, $2, $3)
+       RETURNING ${COLUMNS}`,
+      [customerId, input.currency, ledgerAccountId],
+    );
+
+    const account = rows[0];
+    if (!account) {
+      throw new Error("Failed to create account");
+    }
+
+    return account;
+  });
+}
+
+export async function findAccountsForTransfer(
+  client: PoolClient,
+  accountIds: [string, string],
+): Promise<TransferAccount[]> {
+  const { rows } = await client.query<TransferAccount>(
+    `SELECT a.id,
+            a.customer_id AS "customerId",
+            a.ledger_account_id AS "ledgerAccountId",
+            a.currency,
+            a.status,
+            c.owner_user_id AS "ownerUserId"
+     FROM accounts a
+     JOIN customers c ON c.id = a.customer_id
+     WHERE a.id = ANY($1::uuid[]) AND c.deleted_at IS NULL
+     ORDER BY a.id
+     FOR UPDATE OF a`,
+    [accountIds],
   );
 
-  const account = rows[0];
-
-  if (!account) {
-    throw new Error("Failed to create account");
-  }
-
-  return account;
+  return rows;
 }
 
 export async function list(query: ListAccountQuery): Promise<Account[]> {
   const { rows } = await pool.query<Account>(
-    // WHERE status IS NOT "active"  // ? Do I need to filter this by status?
     `SELECT ${COLUMNS} FROM accounts
         ORDER BY created_at, id
         LIMIT $1 OFFSET $2`,
@@ -81,8 +117,6 @@ export async function update(
   return rows[0];
 }
 
-// ? revisit the rules to allow freezing, unfreezing and closing of accounts
-// on both DB layer and app layer
 export async function freeze(id: string): Promise<Account | undefined> {
   const { rows } = await pool.query<Account>(
     `UPDATE accounts

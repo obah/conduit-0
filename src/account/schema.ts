@@ -2,8 +2,7 @@ import { z } from "zod";
 import { pagination, idParams } from "../utils/schemas";
 
 export const createAccountSchema = {
-  params: idParams, // ? this id here is customerId, hope it wont be confusing?
-  // or is there a better way to handle/name it?
+  params: idParams,
   body: z.strictObject({ currency: z.currencyCode() }),
 };
 

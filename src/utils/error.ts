@@ -53,3 +53,16 @@ export class NotImplementedError extends AppError {
     super(501, "NOT_IMPLEMENTED", message);
   }
 }
+
+export class UnprocessableError extends Error {
+  readonly statusCode = 422;
+  constructor(message: string) {
+    super(message);
+  }
+}
+
+export class InsufficientFundsError extends UnprocessableError {
+  constructor() {
+    super("insufficient funds");
+  }
+}

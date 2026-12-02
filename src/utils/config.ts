@@ -11,6 +11,7 @@ const schema = z.object({
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
     .default("info"),
   CORS_ORIGINS: z.string().default(""),
+  MIGRATION_DATABASE_URL: z.url(),
 });
 
 const parsed = schema.safeParse(process.env);
