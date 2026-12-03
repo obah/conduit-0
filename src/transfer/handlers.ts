@@ -1,9 +1,14 @@
 import { Response } from "express";
-import { withTransaction } from "../utils/db";
 import { findAccountsForTransfer } from "../account/repository";
 import { balanceOf, postEntry } from "../ledger/repository";
+import {
+  type IdempotentExecutionResult,
+  runIdempotent,
+} from "../idempotency/handlers";
+import type { Idem } from "../idempotency/repository";
 import * as transfer from "./repository";
 import {
+  BadRequestError,
   NotFoundError,
   ConflictError,
   UnprocessableError,
@@ -15,11 +20,12 @@ import * as schemas from "./schema";
 
 async function createTransfer(input: {
   userId: string;
+  idempotency: Idem;
   fromAccountId: string;
   toAccountId: string;
   amount: bigint;
-}): Promise<transfer.Transfer> {
-  return withTransaction(async (c) => {
+}): Promise<IdempotentExecutionResult> {
+  return runIdempotent(input.userId, input.idempotency, async (c) => {
     const locked = await findAccountsForTransfer(c, [
       input.fromAccountId,
       input.toAccountId,
@@ -78,7 +84,7 @@ async function createTransfer(input: {
       ],
     });
 
-    return transferTrx;
+    return { status: 201, body: transferTrx };
   });
 }
 
@@ -90,12 +96,21 @@ export async function initiateTransfer(
     throw new UnauthorizedError("Missing bearer token");
   }
 
-  const created = await createTransfer({
+  if (!req.idempotency) {
+    throw new BadRequestError("Idempotency-Key header is required");
+  }
+
+  const result = await createTransfer({
     userId: req.auth.userId,
+    idempotency: req.idempotency,
     fromAccountId: req.body.fromAccountId,
     toAccountId: req.body.toAccountId,
     amount: BigInt(req.body.amount),
   });
 
-  res.status(201).json(created);
+  if (result.replayed) {
+    res.set("Idempotent-Replayed", "true");
+  }
+
+  res.status(result.response.status).json(result.response.body);
 }

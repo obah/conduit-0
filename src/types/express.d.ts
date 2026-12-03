@@ -1,3 +1,5 @@
+import type { Idem } from "../idempotency/repository";
+
 declare global {
   namespace Express {
     interface Request {
@@ -7,6 +9,7 @@ declare global {
         expiresAt: Date;
         clientId?: string;
       };
+      idempotency?: Idem;
     }
   }
 }
