@@ -6,6 +6,7 @@ import {
   pruneExpiredRefreshTokens,
   pruneExpiredRevokedTokens,
 } from "./user/repository";
+import { pruneExpiredKeys } from "./idempotency/repository";
 
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 
@@ -20,18 +21,20 @@ const server = createApp().listen(config.PORT, (err) => {
 
 const pruneTimer = setInterval(async () => {
   try {
-    const [revokedDeleted, refreshDeleted] = await Promise.all([
-      pruneExpiredRevokedTokens(),
-      pruneExpiredRefreshTokens(),
-    ]);
-    if (revokedDeleted > 0 || refreshDeleted > 0) {
+    const [revokedDeleted, refreshDeleted, idempotencyDeleted] =
+      await Promise.all([
+        pruneExpiredRevokedTokens(),
+        pruneExpiredRefreshTokens(),
+        pruneExpiredKeys(),
+      ]);
+    if (revokedDeleted > 0 || refreshDeleted > 0 || idempotencyDeleted > 0) {
       logger.info(
-        { revokedDeleted, refreshDeleted },
-        "Pruned expired auth tokens",
+        { revokedDeleted, refreshDeleted, idempotencyDeleted },
+        "Pruned expired tokens and idempotency keys",
       );
     }
   } catch (err) {
-    logger.error({ err }, "Failed to prune expired auth tokens");
+    logger.error({ err }, "Failed to prune expired tokens and keys");
   }
 }, PRUNE_INTERVAL_MS);
 pruneTimer.unref();

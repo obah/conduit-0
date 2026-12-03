@@ -54,15 +54,14 @@ export class NotImplementedError extends AppError {
   }
 }
 
-export class UnprocessableError extends Error {
-  readonly statusCode = 422;
-  constructor(message: string) {
-    super(message);
+export class UnprocessableError extends AppError {
+  constructor(message = "Unprocessable entity", code = "UNPROCESSABLE_ENTITY") {
+    super(422, code, message);
   }
 }
 
 export class InsufficientFundsError extends UnprocessableError {
   constructor() {
-    super("insufficient funds");
+    super("Insufficient funds", "INSUFFICIENT_FUNDS");
   }
 }
