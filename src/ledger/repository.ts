@@ -14,13 +14,17 @@ export type NewEntry = {
 
 export async function createLedgerAccount(
   client: PoolClient,
-  currency: string,
+  input: {
+    accountId: string;
+    purpose: "available" | "held";
+    currency: string;
+  },
 ): Promise<string> {
   const { rows } = await client.query<{ id: string }>(
-    `INSERT INTO ledger_accounts (kind, currency)
-     VALUES ('customer', $1)
+    `INSERT INTO ledger_accounts (kind, account_id, purpose, currency)
+     VALUES ('customer', $1, $2, $3)
      RETURNING id`,
-    [currency],
+    [input.accountId, input.purpose, input.currency],
   );
   const row = rows[0];
   if (!row) {
@@ -32,13 +36,13 @@ export async function createLedgerAccount(
 export async function ledgerAccountFor(
   client: PoolClient,
   accountId: string,
+  purpose: "available" | "held" = "available",
 ): Promise<{ id: string; currency: string } | undefined> {
   const { rows } = await client.query<{ id: string; currency: string }>(
-    `SELECT la.id, la.currency
-     FROM accounts a
-     JOIN ledger_accounts la ON la.id = a.ledger_account_id
-     WHERE a.id = $1`,
-    [accountId],
+    `SELECT id, currency
+     FROM ledger_accounts
+     WHERE account_id = $1 AND purpose = $2`,
+    [accountId, purpose],
   );
   return rows[0];
 }

@@ -60,11 +60,20 @@ async function createTransfer(input: {
     }
 
     const transferTrx = await transfer.insertTransfer(c, {
+      kind: "internal",
+      status: "settled",
       fromAccountId: from.id,
       toAccountId: to.id,
+      destination: null,
       currency: from.currency,
       amount: input.amount,
       requestedBy: input.userId,
+    });
+
+    await transfer.insertEvent(c, {
+      transferId: transferTrx.id,
+      from: null,
+      to: "settled",
     });
 
     await postEntry(c, {

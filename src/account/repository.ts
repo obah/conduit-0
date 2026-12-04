@@ -40,13 +40,36 @@ export async function create(
   input: CreateAccountInput,
 ): Promise<Account> {
   return withTransaction(async (client) => {
-    const ledgerAccountId = await createLedgerAccount(client, input.currency);
+    const inserted = await client.query<{ id: string }>(
+      `INSERT INTO accounts (customer_id, currency)
+       VALUES ($1, $2)
+       RETURNING id`,
+      [customerId, input.currency],
+    );
+
+    const accountId = inserted.rows[0]?.id;
+    if (!accountId) {
+      throw new Error("Failed to create account");
+    }
+
+    const availableLedgerId = await createLedgerAccount(client, {
+      accountId,
+      purpose: "available",
+      currency: input.currency,
+    });
+
+    await createLedgerAccount(client, {
+      accountId,
+      purpose: "held",
+      currency: input.currency,
+    });
 
     const { rows } = await client.query<Account>(
-      `INSERT INTO accounts (customer_id, currency, ledger_account_id)
-       VALUES ($1, $2, $3)
+      `UPDATE accounts
+       SET ledger_account_id = $2
+       WHERE id = $1
        RETURNING ${COLUMNS}`,
-      [customerId, input.currency, ledgerAccountId],
+      [accountId, availableLedgerId],
     );
 
     const account = rows[0];
@@ -78,6 +101,27 @@ export async function findAccountsForTransfer(
   );
 
   return rows;
+}
+
+export async function findAccountForUpdate(
+  client: PoolClient,
+  accountId: string,
+): Promise<TransferAccount | undefined> {
+  const { rows } = await client.query<TransferAccount>(
+    `SELECT a.id,
+            a.customer_id AS "customerId",
+            a.ledger_account_id AS "ledgerAccountId",
+            a.currency,
+            a.status,
+            c.owner_user_id AS "ownerUserId"
+     FROM accounts a
+     JOIN customers c ON c.id = a.customer_id
+     WHERE a.id = $1 AND c.deleted_at IS NULL
+     FOR UPDATE OF a`,
+    [accountId],
+  );
+
+  return rows[0];
 }
 
 export async function list(query: ListAccountQuery): Promise<Account[]> {
