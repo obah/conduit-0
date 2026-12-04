@@ -5,8 +5,6 @@
     "moduleResolution": "bundler",
     "lib": ["ES2022"],
     "types": ["node"],
-    // "outDir": "./dist",
-    // "rootDir": "./src",
     "noEmit": true,
     "strict": true,
     "noUncheckedIndexedAccess": true,
@@ -14,7 +12,5 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
-  },
-  "include": ["src", "test", "scripts", "vitest.config.ts"],
-  "exclude": ["node_modules", "dist"]
+  }
 }
