@@ -1,6 +1,7 @@
+import type { TransferStatus } from "@conduit/shared";
 import { ConflictError } from "../utils/error";
 
-export type TransferStatus = "pending" | "submitted" | "settled" | "failed";
+export type { TransferStatus };
 
 export const TRANSITIONS: Record<TransferStatus, readonly TransferStatus[]> = {
   pending: ["submitted", "failed"],

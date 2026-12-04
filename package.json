@@ -1,46 +1,29 @@
 {
   "name": "conduit-0",
-  "version": "1.0.0",
-  "description": "",
+  "private": true,
   "type": "module",
-  "main": "dist/server.js",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "scripts": {
-    "dev": "tsx watch --env-file=.env src/server.ts",
-    "build": "tsc -p tsconfig.build.json",
-    "start": "node --env-file=.env dist/server.js",
-    "typecheck": "tsc --noEmit",
+    "dev:api": "npm -w @conduit/api run dev",
+    "dev:provider": "npm -w @conduit/mock-provider run dev",
+    "build": "npm -w @conduit/shared run build && npm --workspaces --if-present run build",
+    "typecheck": "npm --workspaces --if-present run typecheck",
+    "test": "npm --workspaces --if-present run test",
+    "migrate": "npm -w @conduit/api run migrate",
     "lint": "eslint .",
-    "lint:fix": "eslint . --fix",
-    "migrate": "tsx --env-file=.env scripts/migrate.ts",
-    "test": "vitest run"
+    "lint:fix": "eslint . --fix"
   },
-  "keywords": [],
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/cors": "^2.8.19",
-    "@types/express": "^5.0.6",
     "@types/node": "^26.6.6",
-    "@types/pg": "^8.23.1",
-    "@types/supertest": "^7.2.1",
     "eslint": "^10.14.0",
-    "supertest": "^7.3.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.72.1",
     "vitest": "^5.1.1"
-  },
-  "dependencies": {
-    "argon2id": "^1.0.1",
-    "cookie-parser": "^1.4.7",
-    "cors": "^2.8.6",
-    "express": "^5.3.0",
-    "helmet": "^8.3.0",
-    "jose": "^6.2.18",
-    "pg": "^8.23.1",
-    "pino": "^10.4.0",
-    "pino-http": "^11.0.0",
-    "pino-pretty": "^13.2.0",
-    "zod": "^4.6.7"
   },
   "allowScripts": {
     "esbuild@0.28.2": true,
