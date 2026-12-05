@@ -1,6 +1,5 @@
-import { Request, Response } from "express";
+import { Request, Response, Router } from "express";
 import { pool } from "../utils/db";
-import { Router } from "express";
 
 export const healthRouter = Router();
 

@@ -1,23 +1,19 @@
-import express from "express";
-import type { ProviderPayoutRequest, ProviderPayoutResponse } from "@conduit/shared";
+import { createApp } from "./app";
+import { config } from "./config";
+import { resetWebhooks } from "./webhooks";
 
-const app = express();
-app.use(express.json());
-
-app.get("/health", (_req, res) => {
-  res.json({ ok: true });
+const server = createApp().listen(config.PORT, () => {
+  console.log(`mock provider on :${config.PORT}`);
 });
 
-app.post("/payouts", (req, res) => {
-  const body = req.body as ProviderPayoutRequest;
-  const response: ProviderPayoutResponse = {
-    providerRef: `mock_${body.transferId}`,
-    status: "submitted",
-  };
-  res.status(202).json(response);
-});
+function shutdown(signal: string) {
+  console.log(`${signal} received, shutting down mock provider`);
+  resetWebhooks();
+  server.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(1), 5_000).unref();
+}
 
-const port = Number(process.env.MOCK_PROVIDER_PORT ?? 4001);
-app.listen(port, () => {
-  console.log(`mock-provider listening on :${port}`);
-});
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
