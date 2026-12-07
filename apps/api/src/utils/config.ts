@@ -12,6 +12,9 @@ const schema = z.object({
     .default("info"),
   CORS_ORIGINS: z.string().default(""),
   MIGRATION_DATABASE_URL: z.url(),
+  PROVIDER_URL: z.url().default("http://localhost:4001"),
+  PROVIDER_API_KEY: z.string().min(8).default("sk_test_dev_key"),
+  PROVIDER_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
 });
 
 const parsed = schema.safeParse(process.env);
