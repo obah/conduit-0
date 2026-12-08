@@ -20,12 +20,13 @@ import {
   ConflictError,
   InsufficientFundsError,
 } from "../utils/error";
+import { enqueue } from "../outbox/repository";
 
 export type CreatePayoutInput = {
   userId: string;
   fromAccountId: string;
   amount: bigint;
-  destination: unknown;
+  destination: Record<string, unknown>;
 };
 
 export type TransitionOptions = {
@@ -96,6 +97,13 @@ export async function createPayout(
           amount: input.amount,
         },
       ],
+    });
+
+    await enqueue(client, "payout.submit", payout.id, {
+      transferId: payout.id,
+      amount: input.amount.toString(),
+      currency: payout.currency,
+      destination: input.destination,
     });
 
     return payout;
