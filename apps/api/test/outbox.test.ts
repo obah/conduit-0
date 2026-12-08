@@ -2,7 +2,15 @@ import { randomUUID } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import request from "supertest";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { ProviderPayout } from "@conduit/shared";
 import { createApp } from "../src/app";
 import { pool, withTransaction } from "../src/utils/db";
@@ -14,8 +22,14 @@ import {
 } from "../src/ledger/repository";
 import { createPayout } from "../src/transfer/payouts";
 import { InsufficientFundsError } from "../src/utils/error";
-import { claimBatch } from "../src/outbox/repository";
-import { runOnce } from "../src/outbox/relay";
+import { claimBatch, requeueDeadLetter } from "../src/outbox/repository";
+import {
+  defaultRelayOptions,
+  type RelayOptions,
+  runOnce,
+} from "../src/outbox/relay";
+import { fullJitterMs } from "../src/outbox/backoff";
+import { RetryBudget } from "../src/outbox/retry-budget";
 import {
   createProviderClient,
   type ProviderClient,
@@ -23,6 +37,14 @@ import {
 
 const app = createApp();
 const dest = { bank: "RBC", accountNumber: "12345678" };
+
+const opts = (over: Partial<RelayOptions> = {}): RelayOptions => ({
+  ...defaultRelayOptions(),
+  baseMs: 10,
+  capMs: 50,
+  rand: () => 0.5,
+  ...over,
+});
 
 type MockBehaviour = {
   createFailRate: number;
@@ -98,7 +120,9 @@ beforeAll(async () => {
           res.writeHead(behaviour.createFailStatus, {
             "content-type": "application/json",
           });
-          res.end(JSON.stringify({ error: { code, message: "simulated failure" } }));
+          res.end(
+            JSON.stringify({ error: { code, message: "simulated failure" } }),
+          );
           return;
         }
 
@@ -117,7 +141,7 @@ beforeAll(async () => {
         providerPayouts.set(payout.id, payout);
         if (typeof key === "string") providerIdem.set(key, payout.id);
 
-        if (hang) return; // "after": payout created, response dropped
+        if (hang) return;
         res.writeHead(201, { "content-type": "application/json" });
         res.end(JSON.stringify(payout));
       });
@@ -160,6 +184,16 @@ async function outboxFor(transferId: string) {
   return rows[0];
 }
 
+async function openDeadLetters() {
+  const { rows } = await pool.query<{ id: string; outbox_id: string }>(
+    `SELECT id::text AS id, outbox_id::text AS outbox_id
+     FROM outbox_dead_letters
+     WHERE resolved_at IS NULL
+     ORDER BY id`,
+  );
+  return rows;
+}
+
 async function countOutbox(): Promise<number> {
   const { rows } = await pool.query<{ count: number }>(
     `SELECT count(*)::int AS count FROM outbox`,
@@ -177,16 +211,26 @@ async function getTransfer(id: string) {
   return row;
 }
 
-async function available(accountId: string): Promise<bigint> {
+async function balanceFor(
+  accountId: string,
+  purpose: "available" | "held",
+): Promise<bigint> {
   return withTransaction(async (client) => {
-    const ledger = await ledgerAccountFor(client, accountId, "available");
-    if (!ledger) throw new Error(`available ledger missing for ${accountId}`);
+    const ledger = await ledgerAccountFor(client, accountId, purpose);
+    if (!ledger) throw new Error(`${purpose} ledger missing for ${accountId}`);
     return balanceOf(client, ledger.id);
   });
 }
 
-async function providerPayoutsFor(transferId: string): Promise<ProviderPayout[]> {
-  return [...providerPayouts.values()].filter((p) => p.reference === transferId);
+const available = (accountId: string) => balanceFor(accountId, "available");
+const held = (accountId: string) => balanceFor(accountId, "held");
+
+async function providerPayoutsFor(
+  transferId: string,
+): Promise<ProviderPayout[]> {
+  return [...providerPayouts.values()].filter(
+    (p) => p.reference === transferId,
+  );
 }
 
 beforeEach(async () => {
@@ -198,6 +242,7 @@ beforeEach(async () => {
   };
   providerPayouts.clear();
   providerIdem.clear();
+  await pool.query("DELETE FROM outbox_dead_letters");
   await pool.query("DELETE FROM outbox");
 
   const signup = await request(app)
@@ -257,28 +302,31 @@ describe("transactional outbox", () => {
   it("the orphan from c-orphan is now recovered: nothing runs until a worker starts", async () => {
     const t = await createPayout({ ...base, amount: 4000n });
     expect((await getTransfer(t.id)).status).toBe("pending");
-    await runOnce("w1", 10, testProvider);
+    await runOnce("w1", opts(), 10, testProvider);
     expect((await getTransfer(t.id)).status).toBe("submitted");
-    expect(await outboxFor(t.id)).toMatchObject({ status: "done", attempts: 1 });
+    expect(await outboxFor(t.id)).toMatchObject({
+      status: "done",
+      attempts: 1,
+    });
   });
 
   it("503 → stays pending with a later next_attempt_at, then succeeds", async () => {
     await mockBehaviour({ createFailRate: 1, createFailStatus: 503 });
     const t = await createPayout({ ...base, amount: 4000n });
-    await runOnce("w1", 10, testProvider);
+    await runOnce("w1", opts(), 10, testProvider);
     const row = await outboxFor(t.id);
     expect(row?.status).toBe("pending");
     expect(row?.last_error).toBeTruthy();
     await mockBehaviour({ createFailRate: 0 });
     await pool.query(`UPDATE outbox SET next_attempt_at = now()`);
-    await runOnce("w1", 10, testProvider);
+    await runOnce("w1", opts(), 10, testProvider);
     expect((await getTransfer(t.id)).status).toBe("submitted");
   });
 
   it("422 → transfer failed and the hold released", async () => {
     await mockBehaviour({ createFailRate: 1, createFailStatus: 422 });
     const t = await createPayout({ ...base, amount: 4000n });
-    await runOnce("w1", 10, testProvider);
+    await runOnce("w1", opts(), 10, testProvider);
     expect((await getTransfer(t.id)).status).toBe("failed");
     expect(await available(a)).toBe(10000n);
     expect((await outboxFor(t.id))?.status).toBe("done");
@@ -287,10 +335,10 @@ describe("transactional outbox", () => {
   it("response lost after create → retry gets the same provider payout, not a second one", async () => {
     await mockBehaviour({ timeoutRate: 1, timeoutMode: "after" });
     const t = await createPayout({ ...base, amount: 4000n });
-    await runOnce("w1", 10, testProvider);
+    await runOnce("w1", opts(), 10, testProvider);
     await mockBehaviour({ timeoutRate: 0 });
     await pool.query(`UPDATE outbox SET next_attempt_at = now()`);
-    await runOnce("w1", 10, testProvider);
+    await runOnce("w1", opts(), 10, testProvider);
     expect((await getTransfer(t.id)).status).toBe("submitted");
     expect(await providerPayoutsFor(t.id)).toHaveLength(1);
   });
@@ -313,8 +361,79 @@ describe("transactional outbox", () => {
     await pool.query(
       `UPDATE outbox SET locked_until = now() - interval '1 second'`,
     );
-    await runOnce("w2", 10, testProvider);
+    await runOnce("w2", opts(), 10, testProvider);
     expect((await getTransfer(t.id)).status).toBe("submitted");
     expect((await outboxFor(t.id))?.attempts).toBe(2);
+  });
+
+  it("full jitter stays within [0, min(cap, base·2^(n-1)))", () => {
+    for (let n = 1; n <= 20; n++) {
+      expect(fullJitterMs(n, 1000, 60_000, () => 0)).toBe(0);
+      expect(fullJitterMs(n, 1000, 60_000, () => 0.999999)).toBeLessThan(
+        Math.min(60_000, 1000 * 2 ** (n - 1)),
+      );
+    }
+  });
+
+  it("budget: spends on retries, refills on first attempts and over time", () => {
+    let t = 0;
+    const b = new RetryBudget(2, 0.5, 0.1, () => t);
+    expect(b.tryRetry()).toBe(true);
+    expect(b.tryRetry()).toBe(true);
+    expect(b.tryRetry()).toBe(false);
+    b.onFirstAttempt();
+    b.onFirstAttempt();
+    expect(b.tryRetry()).toBe(true);
+    t += 10_000;
+    expect(b.tryRetry()).toBe(true);
+  });
+
+  it("dead-letters after maxAttempts; transfer stays pending with the hold", async () => {
+    await mockBehaviour({ createFailRate: 1, createFailStatus: 503 });
+    const t = await createPayout({ ...base, amount: 4000n });
+    const o = opts({ maxAttempts: 3 });
+    for (let i = 0; i < 3; i++) {
+      await pool.query(`UPDATE outbox SET next_attempt_at = now()`);
+      await runOnce("w1", o, 10, testProvider);
+    }
+    expect((await outboxFor(t.id))?.status).toBe("dead");
+    expect(await openDeadLetters()).toHaveLength(1);
+    expect((await getTransfer(t.id)).status).toBe("pending");
+    expect(await held(a)).toBe(4000n);
+  });
+
+  it("budget exhausted → deferred, no provider call, attempt not counted", async () => {
+    await mockBehaviour({ createFailRate: 1, createFailStatus: 503 });
+    const t = await createPayout({ ...base, amount: 4000n });
+    const o = opts({ budget: new RetryBudget(0, 0, 0) });
+    await runOnce("w1", o, 10, testProvider);
+    await pool.query(`UPDATE outbox SET next_attempt_at = now()`);
+    const spy = vi.spyOn(testProvider, "createPayout");
+    try {
+      await runOnce("w1", o, 10, testProvider);
+      expect(spy).not.toHaveBeenCalled();
+      expect((await outboxFor(t.id))?.attempts).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("requeue resolves the dead letter and the payout goes through", async () => {
+    await mockBehaviour({ createFailRate: 1, createFailStatus: 503 });
+    const t = await createPayout({ ...base, amount: 4000n });
+    const o = opts({ maxAttempts: 2 });
+    for (let i = 0; i < 2; i++) {
+      await pool.query(`UPDATE outbox SET next_attempt_at = now()`);
+      await runOnce("w1", o, 10, testProvider);
+    }
+
+    const [dl] = await openDeadLetters();
+    expect(dl).toBeDefined();
+
+    await mockBehaviour({ createFailRate: 0 });
+    await withTransaction((c) => requeueDeadLetter(c, dl!.id));
+    await runOnce("w1", opts(), 10, testProvider);
+    expect((await getTransfer(t.id)).status).toBe("submitted");
+    expect(await openDeadLetters()).toHaveLength(0);
   });
 });

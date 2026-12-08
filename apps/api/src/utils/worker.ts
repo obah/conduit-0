@@ -1,10 +1,11 @@
 import { hostname } from "node:os";
 import { pool } from "./db";
 import { logger } from "./logger";
-import { runOnce } from "../outbox/relay";
+import { defaultRelayOptions, runOnce } from "../outbox/relay";
 
 const WORKER_ID = `${hostname()}:${process.pid}`;
 const IDLE_MS = 1000;
+const relayOptions = defaultRelayOptions();
 let running = true;
 
 for (const sig of ["SIGTERM", "SIGINT"] as const) {
@@ -18,7 +19,7 @@ async function main() {
   logger.info({ workerId: WORKER_ID }, "Outbox relay worker started");
   while (running) {
     try {
-      const n = await runOnce(WORKER_ID);
+      const n = await runOnce(WORKER_ID, relayOptions);
       if (n === 0) await new Promise((r) => setTimeout(r, IDLE_MS));
     } catch (err) {
       logger.error({ err, workerId: WORKER_ID }, "Relay loop error");

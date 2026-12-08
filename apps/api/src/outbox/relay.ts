@@ -1,7 +1,14 @@
 import { z } from "zod";
 import { pool, withTransaction } from "../utils/db";
 import { logger } from "../utils/logger";
-import { claimBatch, markDone, release, type OutboxRow } from "./repository";
+import {
+  claimBatch,
+  markDone,
+  release,
+  defer,
+  deadLetter,
+  type OutboxRow,
+} from "./repository";
 import { transition } from "../transfer/payouts";
 import { IllegalTransitionError } from "../transfer/transfer-state";
 import {
@@ -10,9 +17,26 @@ import {
   ProviderRejectedError,
   type ProviderClient,
 } from "../provider/client";
+import { RetryBudget } from "./retry-budget";
+import { fullJitterMs } from "./backoff";
 
-const RETRY_DELAY_SEC = 5;
-const MAX_RETRY_DELAY_SEC = 300;
+type OutboxHandler = (
+  row: OutboxRow,
+  workerId: string,
+  client: ProviderClient,
+) => Promise<void>;
+
+export type RelayOptions = {
+  maxAttempts: number;
+  baseMs: number;
+  capMs: number;
+  budget: RetryBudget;
+  rand: () => number;
+};
+
+const handlers: Record<string, OutboxHandler> = {
+  "payout.submit": submitPayout,
+};
 
 const payoutSubmitPayloadSchema = z.object({
   transferId: z.string().uuid(),
@@ -21,9 +45,13 @@ const payoutSubmitPayloadSchema = z.object({
   destination: z.record(z.string(), z.unknown()),
 });
 
-function retryDelaySec(attempts: number): number {
-  return Math.min(RETRY_DELAY_SEC * 2 ** Math.max(0, attempts - 1), MAX_RETRY_DELAY_SEC);
-}
+export const defaultRelayOptions = (): RelayOptions => ({
+  maxAttempts: 12,
+  baseMs: 2_000,
+  capMs: 600_000,
+  budget: new RetryBudget(),
+  rand: Math.random,
+});
 
 async function submitPayout(
   row: OutboxRow,
@@ -42,25 +70,18 @@ async function submitPayout(
     });
     await complete(row, workerId, "submitted", { providerRef: payout.id });
   } catch (err) {
-    if (err instanceof ProviderRejectedError) {
+    // 422 = permanent business rejection (e.g. invalid destination): fail transfer & release hold.
+    // Other non-retryable 4xx (e.g. 401 bad API key) fall through to dead-letter for human review.
+    if (err instanceof ProviderRejectedError && err.status === 422) {
       await complete(row, workerId, "failed", {
         reason: err.providerCode ?? err.code,
       });
-    } else if (err instanceof ProviderError && err.retryable) {
-      await release(
-        pool,
-        row.id,
-        workerId,
-        err.message,
-        retryDelaySec(row.attempts),
-      );
-    } else {
-      throw err;
+      return;
     }
+    throw err;
   }
 }
 
-// The transfer transition and "outbox done" commit together.
 async function complete(
   row: OutboxRow,
   workerId: string,
@@ -78,40 +99,69 @@ async function complete(
   });
 }
 
-type OutboxHandler = (
+// Errors that won't fix themselves by retrying: go straight to a human.
+function isPermanent(err: unknown): boolean {
+  if (err instanceof z.ZodError) return true;
+  if (err instanceof ProviderError && !err.retryable) return true;
+  return false;
+}
+
+async function processRow(
   row: OutboxRow,
   workerId: string,
+  o: RelayOptions,
   client: ProviderClient,
-) => Promise<void>;
+): Promise<void> {
+  const isRetry = row.attempts > 1;
 
-const handlers: Record<string, OutboxHandler> = {
-  "payout.submit": submitPayout,
-};
+  if (isRetry && !o.budget.tryRetry()) {
+    await defer(pool, row.id, workerId, 5_000 + Math.floor(o.rand() * 5_000));
+    logger.warn({ outboxId: row.id }, "retry budget exhausted: deferred");
+    return;
+  }
+  if (!isRetry) o.budget.onFirstAttempt();
 
-// One pass; exported so tests can drive it without the loop.
+  try {
+    const handle = handlers[row.topic];
+    if (!handle) throw new Error(`no handler for topic ${row.topic}`);
+    await handle(row, workerId, client);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+
+    if (isPermanent(err) || row.attempts >= o.maxAttempts) {
+      const moved = await withTransaction((c) =>
+        deadLetter(c, row.id, workerId, msg),
+      );
+      if (moved) {
+        logger.error(
+          {
+            outboxId: row.id,
+            transferId: row.aggregateId,
+            attempts: row.attempts,
+            err,
+          },
+          "DEAD-LETTERED: needs review",
+        );
+      }
+      return;
+    }
+
+    const delayMs = fullJitterMs(row.attempts, o.baseMs, o.capMs, o.rand);
+    logger.warn(
+      { outboxId: row.id, attempts: row.attempts, delayMs, err },
+      "outbox row failed: retrying",
+    );
+    await release(pool, row.id, workerId, msg, delayMs);
+  }
+}
+
 export async function runOnce(
   workerId: string,
+  opts: RelayOptions = defaultRelayOptions(),
   limit = 10,
   client: ProviderClient = providerClient,
 ): Promise<number> {
   const rows = await claimBatch(pool, workerId, limit);
-  await Promise.all(
-    rows.map(async (row) => {
-      const handle = handlers[row.topic];
-      try {
-        if (!handle) throw new Error(`no handler for topic ${row.topic}`);
-        await handle(row, workerId, client);
-      } catch (err) {
-        logger.error({ outboxId: row.id, err }, "outbox row failed");
-        await release(
-          pool,
-          row.id,
-          workerId,
-          err instanceof Error ? err.message : String(err),
-          retryDelaySec(row.attempts),
-        );
-      }
-    }),
-  );
+  await Promise.all(rows.map((row) => processRow(row, workerId, opts, client)));
   return rows.length;
 }
